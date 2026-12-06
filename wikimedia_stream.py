@@ -1,48 +1,62 @@
-import os
 import json
+import os
+import re
 import time
 from datetime import datetime, timezone
-import requests
+from dotenv import load_dotenv
 import psycopg2
 from psycopg2.extras import execute_values
-from dotenv import load_dotenv
+import requests
 
+# .env dosyasındaki DB_URL değişkeni
 load_dotenv()
-DB_URL = os.getenv("DB_URL")
+DATABASE_URL = os.getenv("DB_URL")
 
-if not DB_URL:
+if not DATABASE_URL:
     raise ValueError("HATA: .env dosyasında DB_URL bulunamadı!")
 
 STREAM_URL = "https://stream.wikimedia.org/v2/stream/recentchange"
+BATCH_SIZE = 25
 
-HEADERS = {
-    "User-Agent": "WikimediaBI_AcademicProject/1.0 (TrabzonUniv_YBS; contact@example.com)"
-}
+# Geri alma / Vandalizm sinyali yakalama kalıbı (çok dilli)
+REVERT_PATTERN = re.compile(
+    r"\b(rv|rvv|revert|reverted|undid|undo|vandal|vandalism|geri al|geri alındı|çıkartıldı)\b",
+    re.IGNORECASE,
+)
+
+def get_target_wikis(conn):
+    """dim_cografya tablosundaki aktif wiki kodlarını çeker."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT wiki_code FROM dim_cografya;")
+        return {row[0] for row in cur.fetchall()}
 
 def insert_batch(conn, batch):
-    if not batch:
-        return
-    query = """
-        INSERT INTO Fact_Edits (wiki_code, sayfa_basligi, kullanici_adi, bot_mu, islem_turu, bayt_farki, zaman_damgasi)
-        VALUES %s
+    """25 kaydı tek ağ isteğiyle Neon PostgreSQL'e yazar."""
+    sql = """
+        INSERT INTO fact_edits (
+            wiki_code, sayfa_basligi, kullanici_adi, bot_mu,
+            ad_alani, kucuk_duzenleme_mi, islem_turu, geri_alma_mi,
+            bayt_farki, yorum, zaman_damgasi
+        ) VALUES %s
     """
     with conn.cursor() as cur:
-        execute_values(cur, query, batch)
+        execute_values(cur, sql, batch)
     conn.commit()
 
-def start_streaming():
-    print("Neon veritabanına güvenli bağlantı kuruluyor...")
-    conn = psycopg2.connect(DB_URL)
-    print("Bağlantı başarılı! Wikimedia canlı akışı dinleniyor (Durdurmak için CTRL+C)...\n")
+def stream_wikimedia():
+    conn = psycopg2.connect(DATABASE_URL)
+    target_wikis = get_target_wikis(conn)
+    print(f"[BAĞLANDI] {len(target_wikis)} hedef dil izleniyor. Paket boyutu: {BATCH_SIZE}")
 
+    headers = {"User-Agent": "WikimediaLiveBI-StudentProject/2.0 (DataEngineering)"}
     batch = []
-    batch_size = 25
     total_inserted = 0
 
     while True:
         try:
-            with requests.get(STREAM_URL, headers=HEADERS, stream=True, timeout=30) as response:
-                for line in response.iter_lines(decode_unicode=True):
+            with requests.get(STREAM_URL, headers=headers, stream=True, timeout=30) as resp:
+                resp.raise_for_status()
+                for line in resp.iter_lines(decode_unicode=True):
                     if not line or not line.startswith("data: "):
                         continue
 
@@ -51,36 +65,66 @@ def start_streaming():
                     except json.JSONDecodeError:
                         continue
 
-                    if data.get("namespace") != 0 or data.get("type") not in ("edit", "new"):
+                    wiki = data.get("wiki")
+                    event_type = data.get("type")
+
+                    # Sadece hedef dillerdeki makale düzenleme ('edit') ve yeni sayfa ('new') olaylarını alır
+                    if wiki not in target_wikis or event_type not in ("edit", "new"):
                         continue
 
-                    wiki_code = data.get("wiki", "unknown")
-                    title = data.get("title", "")[:500]
-                    user = data.get("user", "Anonymous")[:150]
-                    is_bot = bool(data.get("bot", False))
-                    edit_type = data.get("type", "edit")
+                    length = data.get("length") or {}
+                    new_len = length.get("new") or 0
+                    old_len = length.get("old") or 0
+                    bayt_farki = int(new_len - old_len)
 
-                    length_info = data.get("length") or {}
-                    old_len = length_info.get("old") or 0
-                    new_len = length_info.get("new") or 0
-                    byte_diff = new_len - old_len
+                    comment_raw = (data.get("comment") or "").strip()
+                    yorum = comment_raw[:250] if comment_raw else None
+                    geri_alma_mi = bool(REVERT_PATTERN.search(comment_raw))
 
-                    ts = data.get("timestamp")
-                    dt = datetime.fromtimestamp(ts, tz=timezone.utc) if ts else datetime.now(timezone.utc)
+                    ts_unix = data.get("timestamp")
+                    zaman = (
+                        datetime.fromtimestamp(ts_unix, tz=timezone.utc)
+                        if ts_unix
+                        else datetime.now(timezone.utc)
+                    )
 
-                    batch.append((wiki_code, title, user, is_bot, edit_type, byte_diff, dt))
+                    record = (
+                        wiki,
+                        (data.get("title") or "Bilinmeyen Sayfa")[:500],
+                        (data.get("user") or "Anonim")[:120],
+                        bool(data.get("bot", False)),
+                        int(data.get("namespace", 0)),
+                        bool(data.get("minor", False)),
+                        event_type,
+                        geri_alma_mi,
+                        bayt_farki,
+                        yorum,
+                        zaman,
+                    )
+                    batch.append(record)
 
-                    if len(batch) >= batch_size:
+                    if len(batch) >= BATCH_SIZE:
                         insert_batch(conn, batch)
                         total_inserted += len(batch)
-                        print(f"[{datetime.now().strftime('%H:%M:%S')}] +{len(batch)} canlı kayıt yazıldı. (Toplam: {total_inserted} | Son: {wiki_code} - {title[:35]})")
+                        revert_count = sum(1 for r in batch if r[7])
+                        new_count = sum(1 for r in batch if r[6] == "new")
+                        print(
+                            f"[AKTI] +{BATCH_SIZE} kayıt yazıldı | Toplam: {total_inserted} "
+                            f"(Yeni Makale: {new_count}, Geri Alma/Vandalizm: {revert_count})"
+                        )
                         batch.clear()
 
+        except KeyboardInterrupt:
+            if batch:
+                insert_batch(conn, batch)
+                print(f"\n[DURDURULDU] Kalan {len(batch)} kayıt güvenle kaydedildi.")
+            conn.close()
+            break
         except Exception as e:
-            print(f"Akışta geçici kesinti ({e}), 3 saniye içinde yeniden bağlanılıyor...")
+            print(f"[UYARI] Akış kesildi ({e}), 3 saniye içinde yeniden bağlanılıyor...")
             time.sleep(3)
             if conn.closed:
-                conn = psycopg2.connect(DB_URL)
+                conn = psycopg2.connect(DATABASE_URL)
 
 if __name__ == "__main__":
-    start_streaming()
+    stream_wikimedia()
