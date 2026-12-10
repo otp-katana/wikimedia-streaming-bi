@@ -1,6 +1,27 @@
 table 'public dim_cografya'
 	lineageTag: 2b16eaf2-c842-4b09-8206-5a771e9c830e
 
+	measure '●   Son Guncelleme' = FORMAT(MAX('public fact_edits'[zaman_damgasi]), "dd MMMM yyyy, HH:mm:ss", "tr-TR")
+		lineageTag: 5de8fe6c-c83c-4f55-99b5-62c43f3db1c1
+
+	measure Son_Guncelleme = ```
+			
+			"Son Güncelleme" & UNICHAR(10) & 
+			FORMAT(MAX('public fact_edits'[zaman_damgasi]), "dd MMMM yyyy, HH:mm", "tr-TR")
+			```
+		lineageTag: 0561c672-e40b-485d-88a1-01058560d7c7
+
+	measure Akis_Nokta = "●"
+		lineageTag: f1cbc3fb-6f74-47b7-a409-dd4de899195c
+
+	measure Akis_Durum_Rengi =
+			
+			VAR SonKayit = MAX('public fact_edits'[zaman_damgasi])
+			VAR GecenSaniye = (NOW() - SonKayit) * 86400
+			RETURN
+			IF(NOT ISBLANK(SonKayit) && GecenSaniye <= 30, "#4ADE80", "#EF4444")
+		lineageTag: 7c46c1e6-0b8a-40b7-97c2-0d8c9030f74c
+
 	column wiki_code
 		dataType: string
 		isNullable: false
