@@ -1,8 +1,0 @@
-{
-  "version": "4.0",
-  "datasetReference": {
-    "byPath": {
-      "path": "../wikimedia_live_dashboard_v1.1.2.SemanticModel"
-    }
-  }
-}
