@@ -62,14 +62,14 @@
             "transparency": {
               "expr": {
                 "Literal": {
-                  "Value": "0D"
+                  "Value": "65D"
                 }
               }
             },
             "weight": {
               "expr": {
                 "Literal": {
-                  "Value": "4D"
+                  "Value": "1D"
                 }
               }
             },
@@ -78,7 +78,7 @@
                 "color": {
                   "expr": {
                     "Literal": {
-                      "Value": "'#473C6B'"
+                      "Value": "'#E9D5FF'"
                     }
                   }
                 }
@@ -107,7 +107,7 @@
             "transparency": {
               "expr": {
                 "Literal": {
-                  "Value": "0D"
+                  "Value": "35D"
                 }
               }
             },
@@ -116,7 +116,7 @@
                 "color": {
                   "expr": {
                     "Literal": {
-                      "Value": "'#FAF9F6'"
+                      "Value": "'#2B2440'"
                     }
                   }
                 }
@@ -296,7 +296,7 @@
             "text": {
               "expr": {
                 "Literal": {
-                  "Value": "'menu-icon-2'"
+                  "Value": "'menu-button-layer-2'"
                 }
               }
             }
